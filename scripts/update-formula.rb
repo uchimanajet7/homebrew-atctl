@@ -35,11 +35,51 @@ class FormulaUpdater
   def run
     validate_tag!
     validate_sha256! if @sha256
-    config = load_config
-    url = source_url(config)
-    sha256 = @sha256 || sha256_for(url)
+    config = begin
+      JSON.parse(File.read(@config_path))
+    rescue JSON::ParserError => e
+      raise Error, "invalid JSON in #{@config_path}: #{e.message}"
+    end
+    validate_config!(config)
+
+    url = format(config.fetch("source_url_template"), tag: @tag)
+    sha256 = @sha256 || Digest::SHA256.hexdigest(fetch(url))
     formula_path = @formula_path_override || config.fetch("formula_path")
-    write_formula(formula_path, render_formula(config, url, sha256))
+    requirements = config.fetch("requirements")
+
+    dependencies = config.fetch("build_dependencies").map do |dependency|
+      "  depends_on #{ruby_string(dependency)} => :build"
+    end
+    dependencies << "  #{ARCH_REQUIREMENTS.fetch(requirements.fetch("arch"))}"
+    config.fetch("dependencies").each do |dependency|
+      dependencies << "  depends_on #{ruby_string(dependency)}"
+    end
+    dependencies << "  #{OS_REQUIREMENTS.fetch(requirements.fetch("os"))}"
+
+    test_args = [%Q("\#{bin}/#{config.fetch("binary_name")}")]
+    config.fetch("test_args").each { |arg| test_args << ruby_string(arg) }
+    formula = <<~RUBY
+      class #{config.fetch("class_name")} < Formula
+        desc #{ruby_string(config.fetch("desc"))}
+        homepage #{ruby_string(config.fetch("homepage"))}
+        url #{ruby_string(url)}
+        sha256 #{ruby_string(sha256)}
+        license #{ruby_string(config.fetch("license"))}
+
+      #{dependencies.join("\n")}
+
+        def install
+          system "cargo", "install", *std_cargo_args
+        end
+
+        test do
+          system #{test_args.join(", ")}
+        end
+      end
+    RUBY
+
+    FileUtils.mkdir_p(File.dirname(formula_path))
+    File.write(formula_path, formula)
     puts "Updated #{formula_path} for #{@tag}"
     puts "Source URL: #{url}"
     puts "SHA-256: #{sha256}"
@@ -60,42 +100,35 @@ class FormulaUpdater
     raise Error, "sha256 must be 64 lowercase hexadecimal characters: #{@sha256.inspect}"
   end
 
-  def load_config
-    JSON.parse(File.read(@config_path)).tap do |config|
-      required_keys = %w[
-        formula_path
-        class_name
-        binary_name
-        desc
-        homepage
-        source_url_template
-        license
-        requirements
-        build_dependencies
-        dependencies
-        test_args
-      ]
-      missing = required_keys.reject { |key| config.key?(key) }
-      raise Error, "missing config keys: #{missing.join(", ")}" unless missing.empty?
+  def validate_config!(config)
+    required_keys = %w[
+      formula_path
+      class_name
+      binary_name
+      desc
+      homepage
+      source_url_template
+      license
+      requirements
+      build_dependencies
+      dependencies
+      test_args
+    ]
+    missing = required_keys.reject { |key| config.key?(key) }
+    raise Error, "missing config keys: #{missing.join(", ")}" unless missing.empty?
 
-      unless config.fetch("source_url_template").include?("%<tag>s")
-        raise Error, "source_url_template must include %<tag>s"
-      end
-
-      validate_requirements!(config.fetch("requirements"))
+    unless config.fetch("source_url_template").include?("%<tag>s")
+      raise Error, "source_url_template must include %<tag>s"
     end
-  rescue JSON::ParserError => e
-    raise Error, "invalid JSON in #{@config_path}: #{e.message}"
-  end
 
-  def validate_requirements!(requirements)
+    requirements = config.fetch("requirements")
     raise Error, "requirements must be an object with os and arch keys" unless requirements.is_a?(Hash)
 
-    required_keys = %w[os arch]
-    missing = required_keys.reject { |key| requirements.key?(key) }
+    requirement_keys = %w[os arch]
+    missing = requirement_keys.reject { |key| requirements.key?(key) }
     raise Error, "missing requirement keys: #{missing.join(", ")}" unless missing.empty?
 
-    unknown = requirements.keys - required_keys
+    unknown = requirements.keys - requirement_keys
     raise Error, "unknown requirement keys: #{unknown.join(", ")}" unless unknown.empty?
 
     os = requirements.fetch("os")
@@ -104,14 +137,6 @@ class FormulaUpdater
     return if ARCH_REQUIREMENTS.key?(arch)
 
     raise Error, "unsupported Formula architecture requirement: #{arch.inspect}"
-  end
-
-  def source_url(config)
-    format(config.fetch("source_url_template"), tag: @tag)
-  end
-
-  def sha256_for(url)
-    Digest::SHA256.hexdigest(fetch(url))
   end
 
   def fetch(url, redirects = 0)
@@ -139,52 +164,6 @@ class FormulaUpdater
     end
   rescue SocketError, SystemCallError, Timeout::Error => e
     raise Error, "failed to fetch #{url}: #{e.class}: #{e.message}"
-  end
-
-  def write_formula(path, content)
-    FileUtils.mkdir_p(File.dirname(path))
-    File.write(path, content)
-  end
-
-  def render_formula(config, url, sha256)
-    lines = []
-    lines << "class #{config.fetch("class_name")} < Formula"
-    lines << "  desc #{ruby_string(config.fetch("desc"))}"
-    lines << "  homepage #{ruby_string(config.fetch("homepage"))}"
-    lines << "  url #{ruby_string(url)}"
-    lines << "  sha256 #{ruby_string(sha256)}"
-    lines << "  license #{ruby_string(config.fetch("license"))}"
-    lines << ""
-
-    config.fetch("build_dependencies").each do |dependency|
-      lines << "  depends_on #{ruby_string(dependency)} => :build"
-    end
-    requirements = config.fetch("requirements")
-    lines << "  #{ARCH_REQUIREMENTS.fetch(requirements.fetch("arch"))}"
-    config.fetch("dependencies").each do |dependency|
-      lines << "  depends_on #{ruby_string(dependency)}"
-    end
-    lines << "  #{OS_REQUIREMENTS.fetch(requirements.fetch("os"))}"
-    lines << ""
-
-    lines << "  def install"
-    lines << "    system \"cargo\", \"install\", *std_cargo_args"
-    lines << "  end"
-    lines << ""
-
-    lines << "  test do"
-    lines << test_line(config.fetch("binary_name"), config.fetch("test_args"))
-    lines << "  end"
-    lines << "end"
-    "#{lines.join("\n")}\n"
-  end
-
-  def test_line(binary_name, args)
-    command = "    system \"\#{bin}/#{binary_name}\""
-    args.each do |arg|
-      command += ", #{ruby_string(arg)}"
-    end
-    command
   end
 
   def ruby_string(value)
