@@ -1,14 +1,9 @@
 class Atctl < Formula
   desc "CLI/TUI AT command controller for USB cellular modems"
   homepage "https://github.com/uchimanajet7/atctl"
-  url "https://github.com/uchimanajet7/atctl/archive/refs/tags/v0.3.0.tar.gz"
-  sha256 "bae3aefedc7bee0b223d60296c0ec743d16fcb6bb1d962629ebba3a76cb7cf0c"
+  url "https://github.com/uchimanajet7/atctl/archive/refs/tags/v0.3.1.tar.gz"
+  sha256 "49e7d7f9caf836244aa0138cd8a4c2297e457e2b0d68343969b247b56023bd93"
   license "MIT"
-
-  bottle do
-    root_url "https://github.com/uchimanajet7/homebrew-atctl/releases/download/atctl-0.3.0"
-    sha256 cellar: :any, arm64_tahoe: "31966d471439c2bd678aadba102ccfd89c522f8e3f4285473f582dc4ed169fd0"
-  end
 
   depends_on "pkgconf" => :build
   depends_on "rust" => :build
